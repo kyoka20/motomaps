@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MotoMaps — 3D Street View Motorcycle Explorer</title>
+  <meta name="description" content="Pilih titik start di peta dunia nyata, lalu kendarai motor 3D di street view sambil belajar jalan dan geografi." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f19'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%2338bdf8'/%3E%3C/svg%3E" />
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+
+  <!-- MapLibre GL JS v5 -->
+  <link href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
+
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Main 3D Street View Map -->
+  <div id="map"></div>
+
+  <!-- Dynamic Speed Lines & Motorcycle Cockpit Overlay (Riding Mode) -->
+  <canvas id="fx-canvas" class="fx-layer"></canvas>
+  <div id="cockpit" class="cockpit hidden" aria-hidden="true">
+    <svg id="bike-svg" viewBox="0 0 1200 420" preserveAspectRatio="xMidYMax meet">
+      <defs>
+        <linearGradient id="windshieldGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#0f172a" stop-opacity="0.18" />
+          <stop offset="65%" stop-color="#0f172a" stop-opacity="0.45" />
+          <stop offset="100%" stop-color="#020617" stop-opacity="0.88" />
+        </linearGradient>
+        <linearGradient id="metalGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#475569" />
+          <stop offset="45%" stop-color="#1e293b" />
+          <stop offset="100%" stop-color="#090d16" />
+        </linearGradient>
+        <linearGradient id="gripGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#27272a" />
+          <stop offset="50%" stop-color="#18181b" />
+          <stop offset="100%" stop-color="#09090b" />
+        </linearGradient>
+        <linearGradient id="fairingGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#1e293b" />
+          <stop offset="100%" stop-color="#020617" />
+        </linearGradient>
+        <linearGradient id="accentGlow" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#38bdf8" />
+          <stop offset="50%" stop-color="#818cf8" />
+          <stop offset="100%" stop-color="#f43f5e" />
+        </linearGradient>
+      </defs>
+
+      <!-- Left & Right Mirrors -->
+      <g class="mirrors">
+        <path d="M355 245 L265 155 L215 150" fill="none" stroke="#1e293b" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+        <rect x="135" y="112" width="112" height="54" rx="18" fill="#0f172a" stroke="#334155" stroke-width="4" />
+        <rect x="143" y="120" width="96" height="38" rx="12" fill="#38bdf8" fill-opacity="0.16" />
+
+        <path d="M845 245 L935 155 L985 150" fill="none" stroke="#1e293b" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+        <rect x="953" y="112" width="112" height="54" rx="18" fill="#0f172a" stroke="#334155" stroke-width="4" />
+        <rect x="961" y="120" width="96" height="38" rx="12" fill="#38bdf8" fill-opacity="0.16" />
+      </g>
+
+      <!-- Aerodynamic Windshield -->
+      <path d="M405 268 Q435 125 600 105 Q765 125 795 268 Z" fill="url(#windshieldGrad)" stroke="rgba(255,255,255,0.16)" stroke-width="2" />
+      <path d="M450 220 Q600 130 750 220" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2" />
+
+      <!-- Front Fairing / Cowl -->
+      <path d="M315 390 Q355 260 440 245 L760 245 Q845 260 885 390 L920 420 L280 420 Z" fill="url(#fairingGrad)" stroke="#334155" stroke-width="2" />
+
+      <!-- Clip-on Handlebars & Grips -->
+      <g class="handlebars">
+        <!-- Left bar -->
+        <path d="M465 325 L235 348" stroke="url(#metalGrad)" stroke-width="26" stroke-linecap="round" />
+        <path d="M335 338 L165 355" stroke="url(#gripGrad)" stroke-width="34" stroke-linecap="round" />
+        <!-- Left lever -->
+        <path d="M320 315 Q245 305 185 322" fill="none" stroke="#64748b" stroke-width="7" stroke-linecap="round" />
+        <!-- Right bar -->
+        <path d="M735 325 L965 348" stroke="url(#metalGrad)" stroke-width="26" stroke-linecap="round" />
+        <path d="M865 338 L1035 355" stroke="url(#gripGrad)" stroke-width="34" stroke-linecap="round" />
+        <!-- Right lever -->
+        <path d="M880 315 Q955 305 1015 322" fill="none" stroke="#64748b" stroke-width="7" stroke-linecap="round" />
+        <!-- Triple clamp center -->
+        <rect x="465" y="308" width="270" height="44" rx="14" fill="url(#metalGrad)" stroke="#334155" stroke-width="2" />
+        <circle cx="600" cy="330" r="14" fill="#0f172a" stroke="#475569" stroke-width="3" />
+      </g>
+
+      <!-- Minimalist Digital TFT Cluster -->
+      <g class="tft-dash">
+        <rect x="478" y="218" width="244" height="92" rx="14" fill="#060b14" stroke="#334155" stroke-width="3" />
+        <!-- RPM Track -->
+        <rect x="496" y="232" width="208" height="7" rx="3.5" fill="#1e293b" />
+        <rect id="dash-rpm-bar" x="496" y="232" width="32" height="7" rx="3.5" fill="url(#accentGlow)" />
+        <!-- Speed & Gear -->
+        <text id="dash-speed" x="590" y="286" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-weight="700" font-size="42">0</text>
+        <text x="646" y="284" fill="#64748b" font-family="Inter, sans-serif" font-weight="600" font-size="11">KM/H</text>
+        <rect x="496" y="254" width="34" height="36" rx="8" fill="#111827" stroke="#1e293b" stroke-width="1.5" />
+        <text id="dash-gear" x="513" y="279" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-weight="700" font-size="20">N</text>
+        <!-- Turn Indicators -->
+        <polygon id="dash-left-ind" points="498,246 508,241 508,251" fill="#1e293b" />
+        <polygon id="dash-right-ind" points="702,246 692,241 692,251" fill="#1e293b" />
+      </g>
+    </svg>
+  </div>
+
+  <!-- START LOCATION PICKER (Minimalist Floating Panel) -->
+  <div id="picker-ui" class="picker-ui">
+    <div class="picker-card glass">
+      <div class="brand-row">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>MotoMaps</h1>
+          <p class="subtitle">Pilih titik start di peta, lalu jelajahi jalanan 3D dengan motor.</p>
+        </div>
+      </div>
+
+      <!-- Search Location -->
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
+        </svg>
+        <input id="search-input" type="text" placeholder="Cari jalan, kota, atau tempat... (mis. Malioboro, Shibuya)" autocomplete="off" />
+        <button id="btn-gps" class="icon-btn-sm" title="Lokasi Saya" aria-label="Gunakan Lokasi Saya">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+          </svg>
+        </button>
+      </div>
+      <div id="search-results" class="search-results hidden"></div>
+
+      <!-- Quick Presets -->
+      <div class="presets-row" id="presets-row"></div>
+
+      <!-- Selected Point Summary -->
+      <div class="selected-box">
+        <div class="selected-meta">
+          <span class="label-tiny">TITIK START TERPILIH (KLIK PETA UNTUK PINDAH)</span>
+          <div id="selected-name" class="selected-name">Jl. M.H. Thamrin — Monas, Jakarta</div>
+          <div id="selected-coords" class="selected-coords">-6.1754, 106.8272</div>
+        </div>
+      </div>
+
+      <!-- Initial Max Speed + Start CTA -->
+      <div class="picker-footer">
+        <div class="speed-init">
+          <div class="speed-init-head">
+            <span class="label-tiny">KECEPATAN MAKS</span>
+            <span id="picker-speed-val" class="mono-val">90 km/h</span>
+          </div>
+          <input id="picker-speed-slider" type="range" min="20" max="300" step="10" value="90" />
+        </div>
+        <button id="btn-start" class="btn-primary">
+          <span>Mulai Berkendara</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M5 12h14m-6-6 6 6-6 6" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIDING HUD (Minimalist & Contextual) -->
+  <div id="ride-hud" class="ride-hud hidden">
+    <!-- Top-Center: Live Street & Area Learning Pill -->
+    <div class="hud-top">
+      <div class="location-pill glass">
+        <div class="compass-chip" id="hud-compass" title="Arah Kompas">N 0°</div>
+        <div class="location-text">
+          <div id="hud-street" class="street-name">Memuat jalan...</div>
+          <div id="hud-area" class="area-name">Menentukan wilayah...</div>
+        </div>
+        <button id="btn-streets-log" class="badge-btn" title="Jalan yang sudah dijelajahi">
+          <span id="hud-street-count">0</span> jalan
+        </button>
+      </div>
+
+      <!-- Contextual Target Chip (only visible when target destination is set) -->
+      <div id="target-chip" class="target-chip glass hidden">
+        <span id="target-arrow" class="target-arrow">↑</span>
+        <span id="target-label">Tujuan</span>
+        <span id="target-dist" class="mono-val">0 m</span>
+        <button id="btn-clear-target" class="chip-close" title="Hapus tujuan">×</button>
+      </div>
+
+      <!-- Contextual Landmark Toast (appears briefly when passing POIs) -->
+      <div id="poi-toast" class="poi-toast glass hidden"></div>
+    </div>
+
+    <!-- Bottom-Left: Minimalist Speed & Cruise Control -->
+    <div class="hud-bottom-left glass">
+      <div class="speed-readout">
+        <span id="hud-speed" class="speed-big">0</span>
+        <div class="speed-unit-col">
+          <span class="unit">KM/H</span>
+          <span id="hud-dist" class="dist-small">0.00 km</span>
+        </div>
+      </div>
+
+      <div class="speed-control">
+        <div class="speed-control-head">
+          <span class="label-tiny">BATAS KECEPATAN</span>
+          <span id="hud-max-speed-val" class="mono-val">90 km/h</span>
+        </div>
+        <input id="hud-speed-slider" type="range" min="20" max="300" step="10" value="90" />
+      </div>
+
+      <div class="ride-toggles">
+        <button id="btn-cruise" class="pill-toggle" title="Auto-Gas (C)">Auto-Gas</button>
+        <button id="btn-boost" class="pill-toggle" title="Turbo Boost (Space)">Boost</button>
+      </div>
+    </div>
+
+    <!-- Bottom-Right: Synced Mini-Map + Minimalist Action Bar -->
+    <div class="hud-bottom-right">
+      <div class="minimap-shell glass" id="minimap-shell">
+        <div id="minimap"></div>
+        <div class="minimap-player-dot" id="minimap-arrow"></div>
+        <button id="btn-minimap-expand" class="minimap-expand-btn" title="Perbesar Peta / Set Tujuan (M)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="action-bar glass">
+        <button id="btn-camera" class="icon-btn" title="Ganti Kamera: POV / Chase (K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+            <circle cx="12" cy="13" r="4" />
+          </svg>
+        </button>
+        <button id="btn-layer" class="icon-btn" title="Mode Peta: 3D Vector / Satelit (T)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="12 2 2 7 12 12 22 7 12 2" />
+            <polyline points="2 17 12 22 22 17" />
+            <polyline points="2 12 12 17 22 12" />
+          </svg>
+        </button>
+        <button id="btn-time" class="icon-btn" title="Suasana: Siang / Senja / Malam (N)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="5" />
+            <path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72 1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+          </svg>
+        </button>
+        <button id="btn-streetview" class="icon-btn" title="Lihat Foto Street View Asli (V)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+        <button id="btn-audio" class="icon-btn" title="Suara Mesin Motor">
+          <svg id="audio-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
+          </svg>
+          <svg id="audio-icon-off" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <line x1="23" y1="9" x2="17" y2="15" />
+            <line x1="17" y1="9" x2="23" y2="15" />
+          </svg>
+        </button>
+        <button id="btn-change-start" class="icon-btn" title="Ganti Lokasi Start (Esc)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+            <circle cx="12" cy="10" r="3" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Subtle Keyboard Hint (auto-fades) -->
+    <div id="controls-hint" class="controls-hint glass">
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / Panah: Kemudi</span>
+      <span><kbd>Q</kbd><kbd>E</kbd>: Atur Kecepatan</span>
+      <span><kbd>C</kbd>: Auto-Gas</span>
+      <span><kbd>Space</kbd>: Boost</span>
+      <span><kbd>V</kbd>: Foto Street View</span>
+    </div>
+
+    <!-- Mobile Touch Controls (shown only on touch devices) -->
+    <div id="touch-controls" class="touch-controls hidden">
+      <div class="touch-steer">
+        <button id="touch-left" class="touch-btn" aria-label="Belok Kiri">◀</button>
+        <button id="touch-right" class="touch-btn" aria-label="Belok Kanan">▶</button>
+      </div>
+      <div class="touch-pedals">
+        <button id="touch-brake" class="touch-btn touch-brake" aria-label="Rem">REM</button>
+        <button id="touch-gas" class="touch-btn touch-gas" aria-label="Gas">GAS</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALS (Contextual & Minimalist) -->
+  <!-- Expanded Map Modal (for learning geography or setting destination) -->
+  <div id="bigmap-modal" class="modal-backdrop hidden">
+    <div class="modal-card glass bigmap-card">
+      <div class="modal-head">
+        <div>
+          <h3>Peta Jelajah</h3>
+          <p class="modal-sub">Klik di peta untuk pasang <b>Tujuan</b>, atau klik kanan untuk langsung pindah ke sana.</p>
+        </div>
+        <button id="btn-close-bigmap" class="icon-btn-sm">✕</button>
+      </div>
+      <div id="bigmap-container" class="bigmap-container"></div>
+    </div>
+  </div>
+
+  <!-- Discovered Streets Learning Log -->
+  <div id="streets-modal" class="modal-backdrop hidden">
+    <div class="modal-card glass streets-card">
+      <div class="modal-head">
+        <div>
+          <h3>Jalan yang Dipelajari</h3>
+          <p class="modal-sub">Daftar jalan yang telah kamu lewati di sesi ini.</p>
+        </div>
+        <button id="btn-close-streets" class="icon-btn-sm">✕</button>
+      </div>
+      <div id="streets-list" class="streets-list"></div>
+    </div>
+  </div>
+
+  <!-- Real Street View Photo Peek Modal -->
+  <div id="sv-modal" class="modal-backdrop hidden">
+    <div class="modal-card glass sv-card">
+      <div class="modal-head">
+        <div>
+          <h3>Street View Asli</h3>
+          <p id="sv-caption" class="modal-sub">Mencari foto jalanan terdekat...</p>
+        </div>
+        <button id="btn-close-sv" class="icon-btn-sm">✕</button>
+      </div>
+      <div id="sv-body" class="sv-body">
+        <div class="sv-loading">Memuat foto KartaView...</div>
+      </div>
+      <div class="sv-footer">
+        <a id="sv-google-link" class="btn-secondary" href="#" target="_blank" rel="noopener noreferrer">
+          Buka di Google Street View ↗
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
