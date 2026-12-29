@@ -1,111 +1,161 @@
 /* =========================================================
-   MotoMaps — 3D Street-Level Motorcycle & Map Learning Game
+   MotoMaps — Real Photographic Street View Motorcycle Engine
+   Powered by KartaView CDN (free, zero-key) + MapLibre Mini-Map
    ========================================================= */
 
 const PRESETS = [
-  { name: 'Jakarta · Monas', sub: 'Jl. M.H. Thamrin, Jakarta Pusat', lat: -6.1754, lng: 106.8272, bearing: 180 },
-  { name: 'Yogyakarta · Malioboro', sub: 'Jl. Malioboro, Yogyakarta', lat: -7.7926, lng: 110.3658, bearing: 180 },
-  { name: 'Bandung · Braga', sub: 'Jl. Braga, Bandung', lat: -6.9175, lng: 107.6094, bearing: 355 },
-  { name: 'Bali · Kuta', sub: 'Jl. Pantai Kuta, Badung', lat: -8.7184, lng: 115.1686, bearing: 345 },
-  { name: 'Surabaya · Tunjungan', sub: 'Jl. Tunjungan, Surabaya', lat: -7.2584, lng: 112.7392, bearing: 165 },
-  { name: 'Tokyo · Shibuya', sub: 'Shibuya Crossing, Tokyo', lat: 35.6595, lng: 139.7005, bearing: 30 },
-  { name: 'Paris · Champs-Élysées', sub: 'Avenue des Champs-Élysées', lat: 48.8708, lng: 2.3045, bearing: 295 },
-  { name: 'New York · Times Sq', sub: 'Broadway & 7th Ave, NYC', lat: 40.7580, lng: -73.9855, bearing: 20 }
+  { name: 'Bandung · Dago', sub: 'Jl. Ir. H. Juanda (Dago), Bandung', lat: -6.8934, lng: 107.6108 },
+  { name: 'Singapore · Orchard', sub: 'Orchard Road, Singapore', lat: 1.3048, lng: 103.8318 },
+  { name: 'Tokyo · Shibuya', sub: 'Shibuya, Tokyo', lat: 35.6595, lng: 139.7005 },
+  { name: 'Paris · Champs-Élysées', sub: 'Avenue des Champs-Élysées, Paris', lat: 48.8708, lng: 2.3045 },
+  { name: 'New York · Times Sq', sub: 'Midtown Manhattan, NYC', lat: 40.7580, lng: -73.9855 },
+  { name: 'Jakarta · Sudirman', sub: 'Jakarta Pusat', lat: -6.1939, lng: 106.8230 },
+  { name: 'London · Westminster', sub: 'Central London, UK', lat: 51.5014, lng: -0.1419 },
+  { name: 'Amsterdam · Centraal', sub: 'Amsterdam, Netherlands', lat: 52.3779, lng: 4.8970 }
 ];
 
-const SKY_THEMES = [
-  {
-    id: 'day',
-    label: 'Siang',
-    sky: {
-      'sky-color': '#38bdf8',
-      'sky-horizon-blend': 0.55,
-      'horizon-color': '#e0f2fe',
-      'horizon-fog-blend': 0.75,
-      'fog-color': '#dbeafe',
-      'fog-ground-blend': 0.45
-    },
-    buildingColors: ['#e2e8f0', '#cbd5e1', '#94a3b8']
-  },
-  {
-    id: 'sunset',
-    label: 'Senja',
-    sky: {
-      'sky-color': '#1e1b4b',
-      'sky-horizon-blend': 0.6,
-      'horizon-color': '#fb923c',
-      'horizon-fog-blend': 0.8,
-      'fog-color': '#fed7aa',
-      'fog-ground-blend': 0.45
-    },
-    buildingColors: ['#cbd5e1', '#94a3b8', '#64748b']
-  },
-  {
-    id: 'night',
-    label: 'Malam',
-    sky: {
-      'sky-color': '#020617',
-      'sky-horizon-blend': 0.5,
-      'horizon-color': '#1e293b',
-      'horizon-fog-blend': 0.7,
-      'fog-color': '#0f172a',
-      'fog-ground-blend': 0.55
-    },
-    buildingColors: ['#334155', '#1e293b', '#0f172a']
-  }
-];
+const KV_API = 'https://api.kartaview.org/2.0';
+const PM_API = 'https://api.panoramax.xyz/api';
+// Storage nodes known to return HTTP 500 on KartaView CDN
+const BROKEN_KV_STORAGES = new Set(['storage13', 'storage9']);
 
 const state = {
   mode: 'picker', // 'picker' | 'riding'
   lat: PRESETS[0].lat,
   lng: PRESETS[0].lng,
-  bearing: PRESETS[0].bearing,
-  lookOffset: 0,
-  speed: 0, // km/h
-  maxSpeed: 90, // km/h
-  lean: 0, // -1..1
-  cruise: false,
-  boost: false,
-  cameraMode: 'pov', // 'pov' | 'chase'
-  satellite: false,
-  skyIndex: 0,
+  bearing: 0,
+  speed: 0, // current km/h
+  targetSpeed: 60, // user-chosen max/cruise speed km/h
+  cruise: true,
+  reverseDir: false, // false = +1 along sequence, true = -1
+  showCockpit: true,
   audioEnabled: true,
   distanceKm: 0,
-  currentStreet: 'Jl. M.H. Thamrin',
-  currentArea: 'Jakarta Pusat, Indonesia',
-  discoveredStreets: new Map(), // name -> { time, lat, lng }
-  seenPois: new Set(),
+  // Street View sequence state
+  previewPhoto: null, // nearest photo found in picker
+  sequenceId: null,
+  photos: [], // array of normalized photo objects in current sequence
+  photoIdx: 0,
+  frameProgress: 0, // 0..1 interpolation between photos[photoIdx] and next
+  panX: 0, // -1..1 user look-around horizontal offset
+  lean: 0, // -1..1 motorcycle handlebar lean
+  branches: [], // nearby intersecting sequences { label, side, photo, bearing }
+  isSwitchingSeq: false,
+  // Map learning state
+  currentStreet: 'Memuat jalan...',
+  currentArea: 'Menentukan wilayah...',
+  discoveredStreets: new Map(),
   trail: [],
-  target: null, // { lat, lng, name }
   lastGeoPos: null,
-  lastStreetQueryTime: 0,
-  lastTrailPushTime: 0
+  lastBranchCheckIdx: -999
 };
 
-const keys = {
-  up: false,
-  down: false,
-  left: false,
-  right: false,
-  boost: false
-};
+const keys = { up: false, down: false, left: false, right: false, boost: false };
 
-// DOM References
+// Image Preload Cache (URL -> HTMLImageElement)
+const imgCache = new Map();
+const MAX_CACHE = 45;
+
+function preloadImage(url) {
+  if (!url) return null;
+  if (imgCache.has(url)) return imgCache.get(url);
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = url;
+  imgCache.set(url, img);
+  if (imgCache.size > MAX_CACHE) {
+    const oldestKey = imgCache.keys().next().value;
+    imgCache.delete(oldestKey);
+  }
+  return img;
+}
+
+function getPhotoUrl(p) {
+  if (!p) return '';
+  return p.imageLthUrl || p.imageProcUrl || p.fileurlLTh || p.fileurlProc || '';
+}
+
+function normalizeKvPhoto(raw) {
+  return {
+    provider: 'kartaview',
+    id: String(raw.id),
+    sequenceId: 'kv:' + String(raw.sequenceId),
+    rawSeqId: String(raw.sequenceId),
+    sequenceIndex: Number(raw.sequenceIndex || 0),
+    storage: String(raw.storage || ''),
+    lat: Number(raw.lat),
+    lng: Number(raw.lng),
+    heading: Number(raw.heading || 0),
+    url: getPhotoUrl(raw),
+    projection: raw.projection || 'PLANE'
+  };
+}
+
+function normalizePmFeature(f, idx = 0) {
+  const coords = (f.geometry && f.geometry.coordinates) || [0, 0];
+  const props = f.properties || {};
+  const assets = f.assets || {};
+  const url = (assets.sd && assets.sd.href) || (assets.hd && assets.hd.href) || (assets.thumb && assets.thumb.href) || '';
+  return {
+    provider: 'panoramax',
+    id: String(f.id),
+    sequenceId: 'pm:' + String(f.collection),
+    rawSeqId: String(f.collection),
+    sequenceIndex: Number(props['geovisio:rank_in_collection'] || idx),
+    lat: Number(coords[1]),
+    lng: Number(coords[0]),
+    heading: Number(props['view:azimuth'] || 0),
+    url,
+    projection: props['pers:interior_orientation'] ? 'PLANE' : 'EQUIRECTANGULAR'
+  };
+}
+
+function probeImageUrl(url, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    if (!url) return resolve(false);
+    const img = new Image();
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (ok) imgCache.set(url, img);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    img.onload = () => finish(img.naturalWidth > 0);
+    img.onerror = () => finish(false);
+    img.src = url;
+  });
+}
+
+// =========================================================
+// DOM REFERENCES
+// =========================================================
 const el = {
+  pickerMap: document.getElementById('picker-map'),
   pickerUI: document.getElementById('picker-ui'),
-  rideHud: document.getElementById('ride-hud'),
-  cockpit: document.getElementById('cockpit'),
+  svStage: document.getElementById('sv-stage'),
+  svCanvas: document.getElementById('sv-canvas'),
   fxCanvas: document.getElementById('fx-canvas'),
+  svLoader: document.getElementById('sv-loader'),
+  svLoaderText: document.getElementById('sv-loader-text'),
+  cockpit: document.getElementById('cockpit'),
+  rideHud: document.getElementById('ride-hud'),
+  // Picker
   searchInput: document.getElementById('search-input'),
   searchResults: document.getElementById('search-results'),
   presetsRow: document.getElementById('presets-row'),
   selectedName: document.getElementById('selected-name'),
   selectedCoords: document.getElementById('selected-coords'),
+  selectedSvBadge: document.getElementById('selected-sv-badge'),
+  svThumbImg: document.getElementById('sv-thumb-img'),
+  svThumbStatus: document.getElementById('sv-thumb-status'),
   pickerSpeedSlider: document.getElementById('picker-speed-slider'),
   pickerSpeedVal: document.getElementById('picker-speed-val'),
   btnStart: document.getElementById('btn-start'),
   btnGps: document.getElementById('btn-gps'),
-  // HUD
+  // Riding HUD
   hudCompass: document.getElementById('hud-compass'),
   hudStreet: document.getElementById('hud-street'),
   hudArea: document.getElementById('hud-area'),
@@ -114,26 +164,22 @@ const el = {
   hudDist: document.getElementById('hud-dist'),
   hudSpeedSlider: document.getElementById('hud-speed-slider'),
   hudMaxSpeedVal: document.getElementById('hud-max-speed-val'),
+  turnBar: document.getElementById('turn-bar'),
+  infoToast: document.getElementById('info-toast'),
   btnCruise: document.getElementById('btn-cruise'),
-  btnBoost: document.getElementById('btn-boost'),
-  btnCamera: document.getElementById('btn-camera'),
-  btnLayer: document.getElementById('btn-layer'),
-  btnTime: document.getElementById('btn-time'),
-  btnStreetView: document.getElementById('btn-streetview'),
+  btnReverse: document.getElementById('btn-reverse'),
+  btnCockpit: document.getElementById('btn-cockpit'),
+  btnNextBranch: document.getElementById('btn-next-branch'),
+  btnGsvExternal: document.getElementById('btn-gsv-external'),
   btnAudio: document.getElementById('btn-audio'),
   audioIconOn: document.getElementById('audio-icon-on'),
   audioIconOff: document.getElementById('audio-icon-off'),
   btnChangeStart: document.getElementById('btn-change-start'),
   btnStreetsLog: document.getElementById('btn-streets-log'),
   btnMinimapExpand: document.getElementById('btn-minimap-expand'),
+  minimapShell: document.getElementById('minimap-shell'),
   controlsHint: document.getElementById('controls-hint'),
-  poiToast: document.getElementById('poi-toast'),
-  targetChip: document.getElementById('target-chip'),
-  targetArrow: document.getElementById('target-arrow'),
-  targetLabel: document.getElementById('target-label'),
-  targetDist: document.getElementById('target-dist'),
-  btnClearTarget: document.getElementById('btn-clear-target'),
-  // Cockpit SVG elements
+  // Cockpit SVG
   dashSpeed: document.getElementById('dash-speed'),
   dashGear: document.getElementById('dash-gear'),
   dashRpmBar: document.getElementById('dash-rpm-bar'),
@@ -150,201 +196,88 @@ const el = {
   btnCloseBigmap: document.getElementById('btn-close-bigmap'),
   streetsModal: document.getElementById('streets-modal'),
   streetsList: document.getElementById('streets-list'),
-  btnCloseStreets: document.getElementById('btn-close-streets'),
-  svModal: document.getElementById('sv-modal'),
-  svCaption: document.getElementById('sv-caption'),
-  svBody: document.getElementById('sv-body'),
-  svGoogleLink: document.getElementById('sv-google-link'),
-  btnCloseSv: document.getElementById('btn-close-sv')
+  btnCloseStreets: document.getElementById('btn-close-streets')
 };
 
+const svCtx = el.svCanvas.getContext('2d');
+const fxCtx = el.fxCanvas.getContext('2d');
+
+function resizeCanvases() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  el.svCanvas.width = Math.floor(window.innerWidth * dpr);
+  el.svCanvas.height = Math.floor(window.innerHeight * dpr);
+  el.fxCanvas.width = window.innerWidth;
+  el.fxCanvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resizeCanvases);
+resizeCanvases();
+
 // =========================================================
-// 1. MAP INITIALIZATION (MapLibre GL JS v5 + OpenFreeMap)
+// 1. START PICKER MAP & MINI-MAP (MapLibre GL)
 // =========================================================
-const map = new maplibregl.Map({
-  container: 'map',
+const pickerMap = new maplibregl.Map({
+  container: 'picker-map',
   style: 'https://tiles.openfreemap.org/styles/liberty',
   center: [state.lng, state.lat],
   zoom: 15.2,
-  pitch: 42,
-  bearing: 0,
-  maxPitch: 85,
-  antialias: true,
+  pitch: 0,
   attributionControl: { compact: true }
 });
 
-// Prevent noisy console warnings for optional OSM POI sprite icons
-map.on('styleimagemissing', (e) => {
-  if (!e.id || map.hasImage(e.id)) return;
-  map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) });
+pickerMap.on('styleimagemissing', (e) => {
+  if (!e.id || pickerMap.hasImage(e.id)) return;
+  pickerMap.addImage(e.id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) });
 });
 
 let startMarker = null;
-let targetMarkerMain = null;
 let minimap = null;
 let bigmap = null;
 let bigmapPlayerMarker = null;
-let bigmapTargetMarker = null;
 
-map.on('load', () => {
-  enhance3DMapLayers();
-  applySkyTheme();
-  initStartMarker();
-  initMinimap();
-});
-
-function enhance3DMapLayers() {
-  const style = map.getStyle();
-  if (!style || !style.layers) return;
-
-  // Find first symbol layer so satellite sits below labels/roads and 3D buildings sit below labels
-  let firstSymbolId = null;
-  let firstRoadId = null;
-  for (const layer of style.layers) {
-    if (!firstRoadId && (layer.id.includes('road') || layer.id.includes('highway'))) {
-      firstRoadId = layer.id;
-    }
-    if (!firstSymbolId && layer.type === 'symbol' && layer.layout && layer.layout['text-field']) {
-      firstSymbolId = layer.id;
-    }
-  }
-
-  // Add Esri World Imagery Satellite source (toggled on/off with 1 click)
-  if (!map.getSource('esri-satellite')) {
-    map.addSource('esri-satellite', {
-      type: 'raster',
-      tiles: [
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-      ],
-      tileSize: 256,
-      maxzoom: 19,
-      attribution: 'Esri World Imagery'
-    });
-    map.addLayer(
-      {
-        id: 'satellite-layer',
-        type: 'raster',
-        source: 'esri-satellite',
-        layout: { visibility: 'none' },
-        paint: { 'raster-opacity': 0.94 }
-      },
-      firstRoadId || firstSymbolId
-    );
-  }
-
-  // Ensure crisp 3D buildings extrusion
-  const has3dBuilding = style.layers.some(
-    (l) => l.type === 'fill-extrusion' && l.id.includes('building')
-  );
-  if (!has3dBuilding) {
-    const vectorSource = Object.keys(style.sources).find(
-      (k) => style.sources[k].type === 'vector'
-    );
-    if (vectorSource) {
-      map.addLayer(
-        {
-          id: 'motomaps-3d-buildings',
-          source: vectorSource,
-          'source-layer': 'building',
-          type: 'fill-extrusion',
-          minzoom: 13.5,
-          paint: {
-            'fill-extrusion-color': [
-              'interpolate',
-              ['linear'],
-              ['coalesce', ['get', 'render_height'], 10],
-              0, '#e2e8f0',
-              30, '#cbd5e1',
-              120, '#94a3b8'
-            ],
-            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 9],
-            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-            'fill-extrusion-opacity': 0.92
-          }
-        },
-        firstSymbolId
-      );
-    }
-  }
-
-  // Player trail source on main map (visible in Chase mode)
-  if (!map.getSource('ride-trail')) {
-    map.addSource('ride-trail', {
-      type: 'geojson',
-      data: makeTrailGeoJSON()
-    });
-    map.addLayer(
-      {
-        id: 'ride-trail-line',
-        type: 'line',
-        source: 'ride-trail',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': '#38bdf8',
-          'line-width': 4,
-          'line-opacity': 0.65
-        }
-      },
-      firstSymbolId
-    );
-  }
-}
-
-function applySkyTheme() {
-  const theme = SKY_THEMES[state.skyIndex];
-  if (typeof map.setSky === 'function') {
-    map.setSky(theme.sky);
-  }
-  if (map.getLayer('motomaps-3d-buildings')) {
-    const [c0, c1, c2] = theme.buildingColors;
-    map.setPaintProperty('motomaps-3d-buildings', 'fill-extrusion-color', [
-      'interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 10],
-      0, c0, 30, c1, 120, c2
-    ]);
-  }
-  el.btnTime.title = `Suasana: ${theme.label} (N)`;
-}
-
-function initStartMarker() {
+pickerMap.on('load', () => {
   const pin = document.createElement('div');
   pin.className = 'start-pin';
   startMarker = new maplibregl.Marker({ element: pin, draggable: true })
     .setLngLat([state.lng, state.lat])
-    .addTo(map);
+    .addTo(pickerMap);
 
   startMarker.on('dragend', () => {
     const ll = startMarker.getLngLat();
     selectStartPoint(ll.lat, ll.lng, null, false);
   });
-}
 
-// Click on map while in Picker mode moves the start pin
-map.on('click', (e) => {
+  // Initial check for default preset
+  checkStartStreetView(state.lat, state.lng);
+});
+
+pickerMap.on('click', (e) => {
   if (state.mode !== 'picker') return;
+  document.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
   selectStartPoint(e.lngLat.lat, e.lngLat.lng, null, false);
 });
 
-function initMinimap() {
+function ensureMinimap() {
+  if (minimap) {
+    minimap.resize();
+    return;
+  }
   minimap = new maplibregl.Map({
     container: 'minimap',
     style: 'https://tiles.openfreemap.org/styles/positron',
     center: [state.lng, state.lat],
-    zoom: 15.2,
+    zoom: 15.8,
     bearing: state.bearing,
     interactive: false,
     attributionControl: false
   });
   minimap.on('load', () => {
-    minimap.addSource('mini-trail', {
-      type: 'geojson',
-      data: makeTrailGeoJSON()
-    });
+    minimap.addSource('mini-trail', { type: 'geojson', data: makeTrailGeoJSON() });
     minimap.addLayer({
       id: 'mini-trail-line',
       type: 'line',
       source: 'mini-trail',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#0284c7', 'line-width': 3.5, 'line-opacity': 0.85 }
+      paint: { 'line-color': '#0284c7', 'line-width': 3.5, 'line-opacity': 0.9 }
     });
   });
 }
@@ -360,8 +293,156 @@ function makeTrailGeoJSON() {
 }
 
 // =========================================================
-// 2. START PICKER, SEARCH & PRESETS
+// 2. DUAL-PROVIDER REAL STREET VIEW ENGINE (PANORAMAX + KARTAVIEW)
 // =========================================================
+async function searchPanoramaxNearby(lat, lng, limit = 10) {
+  for (const delta of [0.0025, 0.009, 0.025]) {
+    try {
+      const bbox = `${(lng - delta).toFixed(5)},${(lat - delta).toFixed(5)},${(lng + delta).toFixed(5)},${(lat + delta).toFixed(5)}`;
+      const res = await fetch(`${PM_API}/search?bbox=${bbox}&limit=${limit}`);
+      if (!res.ok) continue;
+      const json = await res.json();
+      const features = (json && json.features) || [];
+      if (features.length > 0) {
+        return features
+          .map((f, i) => normalizePmFeature(f, i))
+          .filter((p) => p.url)
+          .sort((a, b) => haversineMeters(lat, lng, a.lat, a.lng) - haversineMeters(lat, lng, b.lat, b.lng));
+      }
+    } catch { /* next radius */ }
+  }
+  return [];
+}
+
+async function searchKartaViewNearby(lat, lng, limit = 15) {
+  for (const zoomLevel of [16, 15, 14]) {
+    try {
+      const url = `${KV_API}/photo/?lat=${lat}&lng=${lng}&zoomLevel=${zoomLevel}&itemsPerPage=${limit}`;
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const json = await res.json();
+      const list = (json && json.result && json.result.data) || [];
+      const good = list
+        .map(normalizeKvPhoto)
+        .filter((p) => p.url && !BROKEN_KV_STORAGES.has(p.storage));
+      if (good.length > 0) {
+        return good.sort((a, b) => haversineMeters(lat, lng, a.lat, a.lng) - haversineMeters(lat, lng, b.lat, b.lng));
+      }
+    } catch { /* next zoom */ }
+  }
+  return [];
+}
+
+async function findNearestPhotos(lat, lng, limit = 10, verifyFirst = false) {
+  const [pmList, kvList] = await Promise.all([
+    searchPanoramaxNearby(lat, lng, limit),
+    searchKartaViewNearby(lat, lng, limit)
+  ]);
+
+  // Merge and sort by distance to user's target coordinate
+  const combined = [...kvList, ...pmList].sort(
+    (a, b) => haversineMeters(lat, lng, a.lat, a.lng) - haversineMeters(lat, lng, b.lat, b.lng)
+  );
+
+  if (!verifyFirst || combined.length === 0) return combined;
+
+  // Verify that the chosen candidate's image URL genuinely loads (HTTP 200 JPEG)
+  const testedSeqs = new Set();
+  const verified = [];
+  for (const cand of combined) {
+    if (testedSeqs.has(cand.sequenceId)) continue;
+    testedSeqs.add(cand.sequenceId);
+    const ok = await probeImageUrl(cand.url, 4500);
+    if (ok) {
+      verified.push(cand);
+      if (verified.length >= 2) break;
+    } else if (cand.provider === 'kartaview' && cand.storage) {
+      BROKEN_KV_STORAGES.add(cand.storage);
+    }
+  }
+  return verified;
+}
+
+async function loadSequenceAroundPhoto(anchorPhoto) {
+  if (anchorPhoto.provider === 'panoramax') {
+    try {
+      const res = await fetch(`${PM_API}/collections/${anchorPhoto.rawSeqId}/items?limit=150`);
+      if (!res.ok) throw new Error('Panoramax collection fetch failed');
+      const json = await res.json();
+      const features = (json && json.features) || [];
+      const photos = features
+        .map((f, i) => normalizePmFeature(f, i))
+        .filter((p) => p.url && haversineMeters(anchorPhoto.lat, anchorPhoto.lng, p.lat, p.lng) < 25000);
+      if (photos.length === 0) return { photos: [anchorPhoto], startIndex: 0 };
+
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      photos.forEach((p, i) => {
+        if (p.id === anchorPhoto.id) { bestIdx = i; bestDist = -1; return; }
+        const d = haversineMeters(anchorPhoto.lat, anchorPhoto.lng, p.lat, p.lng);
+        if (d < bestDist) { bestDist = d; bestIdx = i; }
+      });
+      return { photos, startIndex: bestIdx };
+    } catch {
+      return { photos: [anchorPhoto], startIndex: 0 };
+    }
+  }
+
+  // KartaView sequence
+  const seqId = anchorPhoto.rawSeqId;
+  const pageSize = 120;
+  const targetPage = Math.max(1, Math.floor(anchorPhoto.sequenceIndex / pageSize) + 1);
+  try {
+    const res = await fetch(`${KV_API}/sequence/${seqId}/photos?itemsPerPage=${pageSize}&page=${targetPage}`);
+    if (!res.ok) throw new Error('KartaView sequence fetch failed');
+    const json = await res.json();
+    const rawList = (json && json.result && json.result.data) || [];
+    const photos = rawList
+      .map(normalizeKvPhoto)
+      .filter((p) => p.url)
+      .sort((a, b) => a.sequenceIndex - b.sequenceIndex);
+
+    if (photos.length === 0) return { photos: [anchorPhoto], startIndex: 0 };
+
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    photos.forEach((p, i) => {
+      const diff = Math.abs(p.sequenceIndex - anchorPhoto.sequenceIndex);
+      if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
+    });
+    return { photos, startIndex: bestIdx };
+  } catch {
+    return { photos: [anchorPhoto], startIndex: 0 };
+  }
+}
+
+function preloadAhead() {
+  if (!state.photos.length) return;
+  const step = state.reverseDir ? -1 : 1;
+  for (let offset = 0; offset <= 12; offset++) {
+    const idx = state.photoIdx + offset * step;
+    if (idx >= 0 && idx < state.photos.length) {
+      preloadImage(state.photos[idx].url);
+    }
+  }
+}
+
+function computeRoadBearing(idx) {
+  const step = state.reverseDir ? -1 : 1;
+  const cur = state.photos[idx];
+  const nxt = state.photos[idx + step];
+  if (cur && nxt) {
+    const d = haversineMeters(cur.lat, cur.lng, nxt.lat, nxt.lng);
+    if (d > 1.5) return computeBearing(cur.lat, cur.lng, nxt.lat, nxt.lng);
+  }
+  return cur ? cur.heading || state.bearing : state.bearing;
+}
+
+// =========================================================
+// 3. START PICKER UI, SEARCH & LIVE PREVIEW
+// =========================================================
+let previewCheckToken = 0;
+
 function renderPresets() {
   el.presetsRow.innerHTML = '';
   PRESETS.forEach((p, idx) => {
@@ -371,7 +452,6 @@ function renderPresets() {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
       btn.classList.add('active');
-      state.bearing = p.bearing;
       selectStartPoint(p.lat, p.lng, p.sub, true);
     });
     el.presetsRow.appendChild(btn);
@@ -383,6 +463,7 @@ function selectStartPoint(lat, lng, labelOverride, fly = true) {
   state.lng = lng;
   if (startMarker) startMarker.setLngLat([lng, lat]);
   el.selectedCoords.textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+
   if (labelOverride) {
     el.selectedName.textContent = labelOverride;
     state.currentArea = labelOverride;
@@ -397,12 +478,44 @@ function selectStartPoint(lat, lng, labelOverride, fly = true) {
       }
     });
   }
+
   if (fly) {
-    map.flyTo({ center: [lng, lat], zoom: 15.6, pitch: 42, bearing: 0, duration: 900 });
+    pickerMap.flyTo({ center: [lng, lat], zoom: 15.6, duration: 800 });
+  }
+  checkStartStreetView(lat, lng);
+}
+
+async function checkStartStreetView(lat, lng) {
+  const token = ++previewCheckToken;
+  state.previewPhoto = null;
+  el.svThumbImg.classList.add('hidden');
+  el.svThumbStatus.classList.remove('hidden');
+  el.svThumbStatus.textContent = 'Mencari foto...';
+  el.selectedSvBadge.className = 'sv-badge checking';
+  el.selectedSvBadge.textContent = 'Memeriksa Street View...';
+  el.btnStart.disabled = true;
+
+  const list = await findNearestPhotos(lat, lng, 12, true);
+  if (token !== previewCheckToken) return;
+
+  if (list.length > 0) {
+    state.previewPhoto = list[0];
+    el.svThumbImg.src = list[0].url;
+    el.svThumbStatus.classList.add('hidden');
+    el.svThumbImg.classList.remove('hidden');
+    el.selectedSvBadge.className = 'sv-badge ready';
+    const srcLabel = list[0].provider === 'panoramax' ? 'Panoramax' : 'KartaView';
+    el.selectedSvBadge.textContent = `● Street View Siap (${srcLabel})`;
+    el.btnStart.disabled = false;
+  } else {
+    el.svThumbStatus.textContent = 'Belum ada foto di titik ini';
+    el.selectedSvBadge.className = 'sv-badge missing';
+    el.selectedSvBadge.textContent = 'Klik kota/jalan lain atau pilih preset';
+    el.btnStart.disabled = true;
   }
 }
 
-// Instant Search (Photon + Nominatim fallback)
+// Search autocomplete (Photon + Nominatim fallback)
 let searchDebounce = null;
 el.searchInput.addEventListener('input', () => {
   const q = el.searchInput.value.trim();
@@ -416,9 +529,7 @@ el.searchInput.addEventListener('input', () => {
 
 async function searchLocation(query) {
   try {
-    const res = await fetch(
-      `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`
-    );
+    const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`);
     if (!res.ok) throw new Error('Photon failed');
     const data = await res.json();
     const items = (data.features || []).map((f) => {
@@ -435,22 +546,7 @@ async function searchLocation(query) {
     });
     renderSearchResults(items);
   } catch {
-    // Nominatim fallback
-    try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=5`
-      );
-      const data = await res.json();
-      const items = data.map((d) => ({
-        title: d.display_name.split(',')[0],
-        sub: d.display_name.split(',').slice(1, 4).join(',').trim(),
-        lat: parseFloat(d.lat),
-        lng: parseFloat(d.lon)
-      }));
-      renderSearchResults(items);
-    } catch {
-      el.searchResults.classList.add('hidden');
-    }
+    el.searchResults.classList.add('hidden');
   }
 }
 
@@ -480,12 +576,8 @@ el.btnGps.addEventListener('click', () => {
   if (!navigator.geolocation) return;
   el.selectedName.textContent = 'Mencari posisi GPS...';
   navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      selectStartPoint(pos.coords.latitude, pos.coords.longitude, null, true);
-    },
-    () => {
-      el.selectedName.textContent = 'Izin GPS ditolak — silakan klik di peta';
-    }
+    (pos) => selectStartPoint(pos.coords.latitude, pos.coords.longitude, null, true),
+    () => { el.selectedName.textContent = 'Izin GPS ditolak — silakan klik di peta'; }
   );
 });
 
@@ -513,131 +605,210 @@ async function reverseGeocode(lat, lng) {
 }
 
 // =========================================================
-// 3. MODE TRANSITIONS (PICKER <-> 3D STREET VIEW RIDING)
+// 4. START RIDING & SWITCHING STREETS
 // =========================================================
-function startRide() {
+async function startRide() {
+  if (!state.previewPhoto) return;
+
   state.mode = 'riding';
   state.speed = 0;
+  state.cruise = true;
+  state.reverseDir = false;
+  state.panX = 0;
   state.lean = 0;
-  state.lookOffset = 0;
   state.distanceKm = 0;
-  state.trail = [[state.lng, state.lat]];
   state.discoveredStreets.clear();
-  state.seenPois.clear();
-  state.lastGeoPos = { lat: state.lat, lng: state.lng };
+  state.trail = [];
+  state.branches = [];
 
-  if (startMarker) startMarker.getElement().style.display = 'none';
-
-  // Sync speed sliders
-  el.hudSpeedSlider.value = state.maxSpeed;
-  el.hudMaxSpeedVal.textContent = `${state.maxSpeed} km/h`;
+  el.btnCruise.classList.add('active');
+  el.btnReverse.classList.remove('active');
+  el.hudSpeedSlider.value = state.targetSpeed;
+  el.hudMaxSpeedVal.textContent = `${state.targetSpeed} km/h`;
   el.hudStreetCount.textContent = '0';
   el.hudDist.textContent = '0.00 km';
 
-  // UI transitions
+  // Switch views cleanly
   el.pickerUI.classList.add('hidden');
+  el.svStage.classList.remove('hidden');
   el.rideHud.classList.remove('hidden');
-  el.cockpit.classList.toggle('hidden', state.cameraMode !== 'pov');
-
-  // Show touch controls on touch devices
+  el.cockpit.classList.toggle('hidden', !state.showCockpit);
   if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
     el.touchControls.classList.remove('hidden');
   }
 
-  // Disable default map drag/zoom so riding controls feel tight & 60fps
-  map.dragPan.disable();
-  map.scrollZoom.disable();
-  map.doubleClickZoom.disable();
-  map.touchZoomRotate.disable();
-  map.keyboard.disable();
-
-  // Swoop camera smoothly down into street-level 3D POV
-  const camCfg = getCameraConfig();
-  map.flyTo({
-    center: [state.lng, state.lat],
-    zoom: camCfg.zoom,
-    pitch: camCfg.pitch,
-    bearing: state.bearing,
-    duration: 1100,
-    essential: true
-  });
-
-  // Fetch initial area context
-  reverseGeocode(state.lat, state.lng).then((info) => {
-    if (info) {
-      if (info.street) {
-        state.currentStreet = info.street;
-        recordStreet(info.street);
-      }
-      state.currentArea = info.area;
-      el.hudStreet.textContent = state.currentStreet;
-      el.hudArea.textContent = state.currentArea;
-    }
-  });
-
-  // Auto-fade keyboard hint after 7 seconds
-  el.controlsHint.classList.remove('faded');
-  clearTimeout(window._hintTimer);
-  window._hintTimer = setTimeout(() => {
-    el.controlsHint.classList.add('faded');
-  }, 7000);
-
-  // Start Web Audio motorcycle synth
+  ensureMinimap();
   initEngineAudio();
 
-  // Start 60 FPS loop
+  // Load full street sequence around selected photo
+  await activateSequence(state.previewPhoto);
+
+  // Fade hint after 7s
+  el.controlsHint.classList.remove('faded');
+  clearTimeout(window._hintTimer);
+  window._hintTimer = setTimeout(() => el.controlsHint.classList.add('faded'), 7000);
+
   lastFrameTime = performance.now();
-  if (!animFrameId) {
-    animFrameId = requestAnimationFrame(gameLoop);
+  if (!animFrameId) animFrameId = requestAnimationFrame(gameLoop);
+}
+
+async function activateSequence(anchorPhoto, showLoading = true) {
+  state.isSwitchingSeq = true;
+  if (showLoading) {
+    el.svLoaderText.textContent = 'Memuat jalan Street View...';
+    el.svLoader.classList.remove('hidden');
   }
+
+  const { photos, startIndex } = await loadSequenceAroundPhoto(anchorPhoto);
+  state.sequenceId = anchorPhoto.sequenceId;
+  state.photos = photos;
+  state.photoIdx = startIndex;
+  state.frameProgress = 0;
+  state.lastBranchCheckIdx = -999;
+
+  const cur = photos[startIndex];
+  if (cur) {
+    state.lat = cur.lat;
+    state.lng = cur.lng;
+    state.bearing = computeRoadBearing(startIndex);
+    state.trail.push([cur.lng, cur.lat]);
+    updateTrailOnMaps();
+    preloadAhead();
+    updateLocationInfo(cur.lat, cur.lng, true);
+  }
+
+  el.svLoader.classList.add('hidden');
+  state.isSwitchingSeq = false;
+  checkNearbyBranches();
 }
 
 function returnToPicker() {
   state.mode = 'picker';
   state.speed = 0;
-  state.cruise = false;
-  el.btnCruise.classList.remove('active');
   stopEngineAudio();
 
+  el.svStage.classList.add('hidden');
   el.rideHud.classList.add('hidden');
   el.cockpit.classList.add('hidden');
   el.pickerUI.classList.remove('hidden');
-  clearFxCanvas();
 
-  if (startMarker) {
-    startMarker.setLngLat([state.lng, state.lat]);
-    startMarker.getElement().style.display = 'block';
-  }
-
-  // Re-enable map browsing
-  map.dragPan.enable();
-  map.scrollZoom.enable();
-  map.doubleClickZoom.enable();
-  map.touchZoomRotate.enable();
-  map.keyboard.enable();
-
-  map.flyTo({
-    center: [state.lng, state.lat],
-    zoom: 15.2,
-    pitch: 42,
-    bearing: 0,
-    duration: 850
-  });
-  el.selectedCoords.textContent = `${state.lat.toFixed(5)}, ${state.lng.toFixed(5)}`;
-  el.selectedName.textContent = state.currentStreet
-    ? `${state.currentStreet} — ${state.currentArea}`
-    : state.currentArea;
+  pickerMap.resize();
+  selectStartPoint(state.lat, state.lng, null, true);
 }
 
-function getCameraConfig() {
-  if (state.cameraMode === 'pov') {
-    return { zoom: 19.35, pitch: 80 };
+// Detect intersecting / nearby crossing Street View sequences so user can turn!
+async function checkNearbyBranches() {
+  if (state.mode !== 'riding' || !state.photos.length) return;
+  const cur = state.photos[state.photoIdx];
+  if (!cur) return;
+
+  const nearby = await findNearestPhotos(cur.lat, cur.lng, 12);
+  const bySeq = new Map();
+  for (const p of nearby) {
+    if (p.sequenceId === state.sequenceId) continue;
+    const d = haversineMeters(cur.lat, cur.lng, p.lat, p.lng);
+    if (d > 90) continue;
+    if (!bySeq.has(p.sequenceId) || d < bySeq.get(p.sequenceId).dist) {
+      bySeq.set(p.sequenceId, { photo: p, dist: d });
+    }
   }
-  return { zoom: 17.9, pitch: 68 };
+
+  const branches = [];
+  for (const { photo } of bySeq.values()) {
+    const b = photo.heading || computeBearing(cur.lat, cur.lng, photo.lat, photo.lng);
+    const diff = ((b - state.bearing + 540) % 360) - 180; // -180..180
+    let side = 'other';
+    let label = '↱ Jalur Lain';
+    if (diff < -25 && diff > -150) {
+      side = 'left';
+      label = '↰ Belok Kiri';
+    } else if (diff > 25 && diff < 150) {
+      side = 'right';
+      label = '↱ Belok Kanan';
+    } else {
+      side = 'straight';
+      label = '↑ Ganti Jalur';
+    }
+    if (!branches.some((br) => br.side === side)) {
+      branches.push({ side, label, photo, bearing: b });
+    }
+    if (branches.length >= 3) break;
+  }
+
+  state.branches = branches;
+  renderTurnBar();
+}
+
+let lastTurnBarKey = '';
+function renderTurnBar() {
+  const key = state.branches.map((b) => `${b.side}:${b.photo.sequenceId}`).join('|');
+  if (key === lastTurnBarKey) return;
+  lastTurnBarKey = key;
+
+  el.turnBar.innerHTML = '';
+  if (!state.branches.length) {
+    el.turnBar.classList.add('hidden');
+    return;
+  }
+  state.branches.forEach((br) => {
+    const btn = document.createElement('button');
+    btn.className = 'turn-chip';
+    btn.textContent = br.label;
+    btn.addEventListener('click', () => switchToBranch(br));
+    el.turnBar.appendChild(btn);
+  });
+  el.turnBar.classList.remove('hidden');
+}
+
+async function switchToBranch(branch) {
+  if (state.isSwitchingSeq) return;
+  showInfoToast(`Berbelok (${branch.label})...`);
+  state.reverseDir = false;
+  el.btnReverse.classList.remove('active');
+  await activateSequence(branch.photo, true);
+}
+
+async function continueAtSequenceEnd() {
+  if (state.isSwitchingSeq) return;
+  const cur = state.photos[state.photoIdx];
+  if (!cur) return;
+
+  // Try connecting to the nearest different sequence ahead
+  if (state.branches.length > 0) {
+    await switchToBranch(state.branches[0]);
+    return;
+  }
+
+  state.isSwitchingSeq = true;
+  el.svLoaderText.textContent = 'Mencari sambungan jalan...';
+  el.svLoader.classList.remove('hidden');
+
+  // Project 35m forward to find continuing street sequence
+  const R = 6378137;
+  const rad = (state.bearing * Math.PI) / 180;
+  const nextLat = cur.lat + ((35 * Math.cos(rad)) / R) * (180 / Math.PI);
+  const nextLng = cur.lng + ((35 * Math.sin(rad)) / (R * Math.cos((cur.lat * Math.PI) / 180))) * (180 / Math.PI);
+
+  const nearby = await findNearestPhotos(nextLat, nextLng, 8, true);
+  const nextSeq = nearby.find((p) => p.sequenceId !== state.sequenceId);
+
+  el.svLoader.classList.add('hidden');
+  state.isSwitchingSeq = false;
+
+  if (nextSeq) {
+    showInfoToast('Menyambung ke jalan berikutnya...');
+    await activateSequence(nextSeq, false);
+  } else {
+    // Smoothly turn around if dead end
+    state.reverseDir = !state.reverseDir;
+    el.btnReverse.classList.toggle('active', state.reverseDir);
+    showInfoToast('Ujung jalan — motor otomatis putar balik');
+    preloadAhead();
+  }
 }
 
 // =========================================================
-// 4. 60 FPS MOTORCYCLE PHYSICS & RENDER LOOP
+// 5. 60 FPS SMOOTH STREET VIEW COMPOSITOR & PHYSICS LOOP
 // =========================================================
 let animFrameId = null;
 let lastFrameTime = 0;
@@ -649,273 +820,169 @@ function gameLoop(now) {
   const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
   lastFrameTime = now;
 
-  // 1) Throttle / Cruise / Braking
-  const effectiveMax = (keys.boost || state.boost)
-    ? Math.min(state.maxSpeed * 1.35, 360)
-    : state.maxSpeed;
+  // 1) Motorcycle Speed Physics
+  const effectiveMax = keys.boost ? Math.min(state.targetSpeed * 1.4, 300) : state.targetSpeed;
+  const gasActive = keys.up || state.cruise || keys.boost;
 
-  const gasActive = keys.up || state.cruise || keys.boost || state.boost;
-  const brakeActive = keys.down;
-
-  if (brakeActive) {
+  if (keys.down) {
     state.cruise = false;
     el.btnCruise.classList.remove('active');
     state.speed = Math.max(0, state.speed - 140 * dt);
-  } else if (gasActive) {
-    const accel = (keys.boost || state.boost) ? 95 : 58;
+  } else if (gasActive && !state.isSwitchingSeq) {
+    const accel = keys.boost ? 95 : 55;
     if (state.speed < effectiveMax) {
       state.speed = Math.min(effectiveMax, state.speed + accel * dt);
     } else {
-      // Smoothly settle down if user lowered the max speed slider
-      state.speed = Math.max(effectiveMax, state.speed - 65 * dt);
+      state.speed = Math.max(effectiveMax, state.speed - 75 * dt);
     }
   } else {
-    // Natural engine braking / coasting
-    state.speed = Math.max(0, state.speed - (18 + state.speed * 0.12) * dt);
+    state.speed = Math.max(0, state.speed - (22 + state.speed * 0.15) * dt);
   }
 
-  // 2) Steering & Leaning
-  let steerInput = 0;
-  if (keys.left) steerInput -= 1;
-  if (keys.right) steerInput += 1;
+  // 2) Steering / Panning & Leaning
+  let steer = 0;
+  if (keys.left) steer -= 1;
+  if (keys.right) steer += 1;
 
-  // Smooth lean interpolation
-  const targetLean = steerInput * Math.min(1, 0.35 + state.speed / 120);
+  const targetLean = steer * 0.85;
   state.lean += (targetLean - state.lean) * Math.min(1, 10 * dt);
 
-  // Turn rate: agile at low speeds, stable at high speeds (also allow turning in place slowly)
-  const turnSpeed = state.speed > 5
-    ? 52 + Math.max(0, 42 - state.speed * 0.18)
-    : 75;
-  state.bearing = (state.bearing + steerInput * turnSpeed * dt + 360) % 360;
-
-  // Smoothly return look-around offset when not dragging
-  if (!isLookingAround && Math.abs(state.lookOffset) > 0.1) {
-    state.lookOffset *= Math.pow(0.05, dt);
-    if (Math.abs(state.lookOffset) < 0.2) state.lookOffset = 0;
+  if (!isDraggingLook) {
+    const targetPan = steer * 0.35;
+    state.panX += (targetPan - state.panX) * Math.min(1, 7 * dt);
   }
 
-  // 3) Advance Real-World GPS Coordinates (true-to-scale Earth meters)
-  if (state.speed > 0.2) {
-    const meters = (state.speed / 3.6) * dt;
-    state.distanceKm += meters / 1000;
+  // 3) Advance smoothly along Real Street View Sequence
+  const step = state.reverseDir ? -1 : 1;
+  const curPhoto = state.photos[state.photoIdx];
+  const nextPhoto = state.photos[state.photoIdx + step];
 
-    const R = 6378137;
-    const rad = (state.bearing * Math.PI) / 180;
-    const latRad = (state.lat * Math.PI) / 180;
+  if (curPhoto && !state.isSwitchingSeq && state.speed > 0.5) {
+    const segDist = nextPhoto
+      ? Math.max(6, Math.min(45, haversineMeters(curPhoto.lat, curPhoto.lng, nextPhoto.lat, nextPhoto.lng)))
+      : 14;
+    const metersMoved = (state.speed / 3.6) * dt;
+    state.distanceKm += metersMoved / 1000;
+    state.frameProgress += metersMoved / segDist;
 
-    const dLat = (meters * Math.cos(rad)) / R;
-    const dLng = (meters * Math.sin(rad)) / (R * Math.cos(latRad));
+    if (state.frameProgress >= 1) {
+      const nextIdx = state.photoIdx + step;
+      if (nextIdx >= 0 && nextIdx < state.photos.length) {
+        state.photoIdx = nextIdx;
+        state.frameProgress -= 1;
+        if (state.frameProgress > 0.9) state.frameProgress = 0;
 
-    state.lat += (dLat * 180) / Math.PI;
-    state.lng += (dLng * 180) / Math.PI;
+        const arrived = state.photos[state.photoIdx];
+        state.bearing = computeRoadBearing(state.photoIdx);
+        state.trail.push([arrived.lng, arrived.lat]);
+        if (state.trail.length > 600) state.trail.shift();
+        updateTrailOnMaps();
+        preloadAhead();
+
+        // Periodically refresh street name & nearby intersections
+        if (Math.abs(state.photoIdx - state.lastBranchCheckIdx) >= 5) {
+          state.lastBranchCheckIdx = state.photoIdx;
+          checkNearbyBranches();
+        }
+        updateLocationInfo(arrived.lat, arrived.lng, false);
+      } else {
+        state.frameProgress = 0;
+        continueAtSequenceEnd();
+      }
+    }
   }
 
-  // 4) Sync 3D Camera (direct jumpTo for true 60 FPS, zero animation queue lag)
-  const camCfg = getCameraConfig();
-  // Slight dynamic zoom-out at very high speed for dramatic sense of speed
-  const speedZoomOffset = Math.min(0.42, (state.speed / 300) * 0.42);
-  map.jumpTo({
-    center: [state.lng, state.lat],
-    bearing: (state.bearing + state.lookOffset + 360) % 360,
-    pitch: camCfg.pitch,
-    zoom: camCfg.zoom - speedZoomOffset
-  });
+  // Interpolate real GPS coordinates for silky-smooth mini-map tracking
+  if (curPhoto) {
+    if (nextPhoto) {
+      state.lat = curPhoto.lat + (nextPhoto.lat - curPhoto.lat) * state.frameProgress;
+      state.lng = curPhoto.lng + (nextPhoto.lng - curPhoto.lng) * state.frameProgress;
+    } else {
+      state.lat = curPhoto.lat;
+      state.lng = curPhoto.lng;
+    }
+  }
 
-  // Sync Mini-Map
+  // 4) Render Real Street View Frame (Optical Forward Zoom + Crossfade)
+  renderStreetViewCanvas(curPhoto, nextPhoto, now);
+  renderSpeedLinesFX();
+
+  // 5) Sync Mini-Map, Cockpit, Audio & HUD
   if (minimap) {
-    minimap.jumpTo({
-      center: [state.lng, state.lat],
-      bearing: state.bearing
-    });
+    minimap.jumpTo({ center: [state.lng, state.lat], bearing: state.bearing });
   }
-
-  // 5) Cockpit Animation, Digital Dash, Speed FX & Audio
-  updateCockpitAndDash(now);
-  updateSpeedLinesFX();
+  updateHudAndCockpit(now);
   updateEngineAudio();
-
-  // 6) HUD Readouts & Throttled Map Learning Queries
-  updateHudReadouts(now);
 }
 
-function updateCockpitAndDash(now) {
-  const spd = Math.round(state.speed);
-  el.hudSpeed.textContent = spd;
-  el.hudDist.textContent = `${state.distanceKm.toFixed(2)} km`;
+function drawCoverImage(img, scale, panOffsetNorm, alpha, tiltRad) {
+  if (!img || !img.complete || img.naturalWidth === 0) return;
+  const cw = el.svCanvas.width;
+  const ch = el.svCanvas.height;
+  const iw = img.naturalWidth;
+  const ih = img.naturalHeight;
 
-  // Compass
-  el.hudCompass.textContent = `${bearingToCardinal(state.bearing)} ${Math.round(state.bearing)}°`;
+  // Base cover fit with slight margin so leaning & panning never show black edges
+  const baseScale = Math.max(cw / iw, ch / ih) * 1.12 * scale;
+  const drawW = iw * baseScale;
+  const drawH = ih * baseScale;
+  const maxPanPx = (drawW - cw) * 0.45;
+  const offsetX = -panOffsetNorm * maxPanPx;
 
-  // Cockpit lean + subtle engine/road vibration
-  if (state.cameraMode === 'pov') {
-    const vibY = state.speed > 2 ? Math.sin(now * 0.045) * Math.min(2.6, state.speed * 0.015) : Math.sin(now * 0.025) * 0.4;
-    const rollDeg = state.lean * 9.5;
-    const shiftX = -state.lean * 22;
-    el.cockpit.style.transform = `translate3d(${shiftX.toFixed(1)}px, ${vibY.toFixed(1)}px, 0) rotate(${rollDeg.toFixed(2)}deg)`;
-
-    // Digital TFT Dash inside handlebars
-    el.dashSpeed.textContent = spd;
-    const gear = spd === 0 ? 'N' : Math.min(6, Math.max(1, Math.ceil(spd / 42)));
-    el.dashGear.textContent = gear;
-    const gearMin = gear === 'N' ? 0 : (gear - 1) * 42;
-    const rpmFrac = gear === 'N' ? 0.14 : Math.min(1, 0.22 + ((spd - gearMin) / 48) * 0.78);
-    el.dashRpmBar.setAttribute('width', Math.round(rpmFrac * 208));
-
-    // Turn indicators
-    const blink = Math.floor(now / 260) % 2 === 0;
-    el.dashLeftInd.setAttribute('fill', keys.left && blink ? '#38bdf8' : '#1e293b');
-    el.dashRightInd.setAttribute('fill', keys.right && blink ? '#38bdf8' : '#1e293b');
-  }
+  svCtx.save();
+  svCtx.globalAlpha = alpha;
+  svCtx.translate(cw / 2 + offsetX, ch / 2);
+  if (tiltRad) svCtx.rotate(tiltRad);
+  svCtx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  svCtx.restore();
 }
 
-function updateHudReadouts(now) {
-  // Update target bearing & distance if set
-  if (state.target) {
-    const dMeters = haversineMeters(state.lat, state.lng, state.target.lat, state.target.lng);
-    const targetBearing = computeBearing(state.lat, state.lng, state.target.lat, state.target.lng);
-    const relAngle = (targetBearing - state.bearing + 360) % 360;
-    el.targetArrow.style.transform = `rotate(${relAngle}deg)`;
-    el.targetDist.textContent = dMeters >= 1000 ? `${(dMeters / 1000).toFixed(2)} km` : `${Math.round(dMeters)} m`;
+function renderStreetViewCanvas(curPhoto, nextPhoto, now) {
+  const cw = el.svCanvas.width;
+  const ch = el.svCanvas.height;
+  if (!curPhoto) return;
 
-    if (dMeters < 45) {
-      showPoiToast(`Tiba di tujuan: ${state.target.name || 'Titik Tujuan'}!`);
-      clearTarget();
-    }
-  }
+  const curImg = preloadImage(curPhoto.url);
+  const nextImg = nextPhoto ? preloadImage(nextPhoto.url) : null;
 
-  // Push trail point every 600ms if moving
-  if (now - state.lastTrailPushTime > 600 && state.speed > 3) {
-    state.lastTrailPushTime = now;
-    state.trail.push([state.lng, state.lat]);
-    if (state.trail.length > 800) state.trail.shift();
-    const gj = makeTrailGeoJSON();
-    if (map.getSource('ride-trail')) map.getSource('ride-trail').setData(gj);
-    if (minimap && minimap.getSource('mini-trail')) minimap.getSource('mini-trail').setData(gj);
-  }
+  // Subtle road bounce & motorcycle lean tilt
+  const tiltRad = (-state.lean * 2.2 * Math.PI) / 180;
+  const p = state.frameProgress;
 
-  // Zero-latency street name & landmark detection from loaded vector tiles (every 260ms)
-  if (now - state.lastStreetQueryTime > 260) {
-    state.lastStreetQueryTime = now;
-    detectStreetAndLandmarksFromTiles();
-  }
+  // Optical forward zoom into current street photo
+  const curScale = 1.0 + p * 0.22;
 
-  // Reverse geocode area name only when moved > 350m
-  if (state.lastGeoPos) {
-    const moved = haversineMeters(state.lastGeoPos.lat, state.lastGeoPos.lng, state.lat, state.lng);
-    if (moved > 350) {
-      state.lastGeoPos = { lat: state.lat, lng: state.lng };
-      reverseGeocode(state.lat, state.lng).then((info) => {
-        if (info && info.area) {
-          state.currentArea = info.area;
-          el.hudArea.textContent = info.area;
-          if (info.street && el.hudStreet.textContent === 'Memuat jalan...') {
-            state.currentStreet = info.street;
-            el.hudStreet.textContent = info.street;
-            recordStreet(info.street);
-          }
-        }
-      });
+  if (curImg && curImg.complete && curImg.naturalWidth > 0) {
+    svCtx.clearRect(0, 0, cw, ch);
+    drawCoverImage(curImg, curScale, state.panX, 1, tiltRad);
+
+    // Smooth crossfade into preloaded next photo during last 36% of segment
+    const fadeStart = 0.64;
+    if (p > fadeStart && nextImg && nextImg.complete && nextImg.naturalWidth > 0) {
+      const fadeAlpha = (p - fadeStart) / (1 - fadeStart);
+      const nextScale = 1.0 + (p - fadeStart) * 0.06;
+      drawCoverImage(nextImg, nextScale, state.panX, fadeAlpha, tiltRad);
     }
   }
 }
 
-function detectStreetAndLandmarksFromTiles() {
-  try {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    // Query a box right in front of the motorcycle
-    const roadBox = [
-      [w * 0.35, h * 0.52],
-      [w * 0.65, h * 0.85]
-    ];
-    const features = map.queryRenderedFeatures(roadBox);
-
-    // 1) Find road name
-    for (const f of features) {
-      const sl = f.sourceLayer || '';
-      const name = f.properties && (f.properties.name || f.properties['name:latin'] || f.properties.ref);
-      if (name && (sl.includes('transportation') || sl.includes('road') || (f.layer && f.layer.id.includes('road')))) {
-        if (name !== state.currentStreet) {
-          state.currentStreet = name;
-          el.hudStreet.textContent = name;
-          recordStreet(name);
-        }
-        break;
-      }
-    }
-
-    // 2) Detect nearby POIs / Landmarks for map learning
-    const poiBox = [
-      [w * 0.18, h * 0.35],
-      [w * 0.82, h * 0.72]
-    ];
-    const poiFeatures = map.queryRenderedFeatures(poiBox);
-    for (const f of poiFeatures) {
-      const sl = f.sourceLayer || '';
-      const name = f.properties && (f.properties.name || f.properties['name:latin']);
-      if (name && sl === 'poi' && !state.seenPois.has(name)) {
-        state.seenPois.add(name);
-        showPoiToast(`Melewati: ${name}`);
-        break;
-      }
-    }
-  } catch {
-    // Ignore transient tile query errors
-  }
-}
-
-function recordStreet(name) {
-  if (!name || state.discoveredStreets.has(name)) return;
-  const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-  state.discoveredStreets.set(name, { time: nowStr, lat: state.lat, lng: state.lng });
-  el.hudStreetCount.textContent = String(state.discoveredStreets.size);
-}
-
-let poiTimer = null;
-function showPoiToast(text) {
-  el.poiToast.textContent = text;
-  el.poiToast.classList.remove('hidden');
-  clearTimeout(poiTimer);
-  poiTimer = setTimeout(() => {
-    el.poiToast.classList.add('hidden');
-  }, 3200);
-}
-
-// =========================================================
-// 5. SPEED LINES VFX CANVAS
-// =========================================================
-const fxCtx = el.fxCanvas.getContext('2d');
-function resizeFxCanvas() {
-  el.fxCanvas.width = window.innerWidth;
-  el.fxCanvas.height = window.innerHeight;
-}
-window.addEventListener('resize', resizeFxCanvas);
-resizeFxCanvas();
-
-function clearFxCanvas() {
-  fxCtx.clearRect(0, 0, el.fxCanvas.width, el.fxCanvas.height);
-}
-
-function updateSpeedLinesFX() {
+function renderSpeedLinesFX() {
   const w = el.fxCanvas.width;
   const h = el.fxCanvas.height;
   fxCtx.clearRect(0, 0, w, h);
+  if (state.speed < 100) return;
 
-  if (state.speed < 110) return;
-
-  const intensity = Math.min(1, (state.speed - 110) / 160);
+  const intensity = Math.min(1, (state.speed - 100) / 140);
   const cx = w / 2;
-  const cy = h * 0.42;
-  const count = Math.floor(14 + intensity * 24);
+  const cy = h * 0.44;
+  const count = Math.floor(12 + intensity * 22);
 
-  fxCtx.strokeStyle = `rgba(224, 242, 254, ${(intensity * 0.28).toFixed(3)})`;
-  fxCtx.lineWidth = 1.4;
-
+  fxCtx.strokeStyle = `rgba(255, 255, 255, ${(intensity * 0.24).toFixed(3)})`;
+  fxCtx.lineWidth = 1.3;
   for (let i = 0; i < count; i++) {
-    const angle = (i / count) * Math.PI * 2 + Math.random() * 0.18;
+    const angle = (i / count) * Math.PI * 2 + Math.random() * 0.2;
     const r1 = Math.min(w, h) * (0.28 + Math.random() * 0.16);
-    const r2 = r1 + 60 + intensity * 140;
+    const r2 = r1 + 65 + intensity * 130;
     fxCtx.beginPath();
     fxCtx.moveTo(cx + Math.cos(angle) * r1, cy + Math.sin(angle) * r1);
     fxCtx.lineTo(cx + Math.cos(angle) * r2, cy + Math.sin(angle) * r2);
@@ -923,14 +990,83 @@ function updateSpeedLinesFX() {
   }
 }
 
+function updateHudAndCockpit(now) {
+  const spd = Math.round(state.speed);
+  el.hudSpeed.textContent = spd;
+  el.hudDist.textContent = `${state.distanceKm.toFixed(2)} km`;
+  el.hudCompass.textContent = `${bearingToCardinal(state.bearing)} ${Math.round(state.bearing)}°`;
+
+  // Keep Google Street View external link synced to exact live coordinates
+  el.btnGsvExternal.href = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${state.lat.toFixed(6)},${state.lng.toFixed(6)}&heading=${Math.round(state.bearing)}`;
+
+  if (state.showCockpit) {
+    const vibY = state.speed > 2 ? Math.sin(now * 0.045) * Math.min(2.5, state.speed * 0.016) : Math.sin(now * 0.024) * 0.4;
+    const rollDeg = state.lean * 8.5;
+    const shiftX = -state.lean * 20;
+    el.cockpit.style.transform = `translate3d(${shiftX.toFixed(1)}px, ${vibY.toFixed(1)}px, 0) rotate(${rollDeg.toFixed(2)}deg)`;
+
+    el.dashSpeed.textContent = spd;
+    const gear = spd === 0 ? 'N' : Math.min(6, Math.max(1, Math.ceil(spd / 38)));
+    el.dashGear.textContent = gear;
+    const gearMin = gear === 'N' ? 0 : (gear - 1) * 38;
+    const rpmFrac = gear === 'N' ? 0.14 : Math.min(1, 0.22 + ((spd - gearMin) / 44) * 0.78);
+    el.dashRpmBar.setAttribute('width', Math.round(rpmFrac * 208));
+
+    const blink = Math.floor(now / 260) % 2 === 0;
+    el.dashLeftInd.setAttribute('fill', keys.left && blink ? '#38bdf8' : '#1e293b');
+    el.dashRightInd.setAttribute('fill', keys.right && blink ? '#38bdf8' : '#1e293b');
+  }
+}
+
+function updateLocationInfo(lat, lng, force) {
+  if (!force && state.lastGeoPos) {
+    const moved = haversineMeters(state.lastGeoPos.lat, state.lastGeoPos.lng, lat, lng);
+    if (moved < 160) return;
+  }
+  state.lastGeoPos = { lat, lng };
+  reverseGeocode(lat, lng).then((info) => {
+    if (!info) return;
+    if (info.street) {
+      state.currentStreet = info.street;
+      el.hudStreet.textContent = info.street;
+      recordStreet(info.street);
+    }
+    if (info.area) {
+      state.currentArea = info.area;
+      el.hudArea.textContent = info.area;
+    }
+  });
+}
+
+function recordStreet(name) {
+  if (!name || state.discoveredStreets.has(name)) return;
+  const t = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  state.discoveredStreets.set(name, { time: t });
+  el.hudStreetCount.textContent = String(state.discoveredStreets.size);
+}
+
+function updateTrailOnMaps() {
+  const gj = makeTrailGeoJSON();
+  if (minimap && minimap.getSource('mini-trail')) minimap.getSource('mini-trail').setData(gj);
+  if (bigmap && bigmap.getSource('big-trail')) bigmap.getSource('big-trail').setData(gj);
+}
+
+let toastTimer = null;
+function showInfoToast(msg) {
+  el.infoToast.textContent = msg;
+  el.infoToast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.infoToast.classList.add('hidden'), 2800);
+}
+
 // =========================================================
-// 6. WEB AUDIO SYNTHESIZED MOTORCYCLE ENGINE
+// 6. WEB AUDIO MOTORCYCLE ENGINE
 // =========================================================
 let audioCtx = null;
 let osc1 = null;
 let osc2 = null;
-let engineGain = null;
 let engineFilter = null;
+let engineGain = null;
 
 function initEngineAudio() {
   if (!state.audioEnabled) return;
@@ -953,16 +1089,11 @@ function initEngineAudio() {
       osc2.connect(engineFilter);
       engineFilter.connect(engineGain);
       engineGain.connect(audioCtx.destination);
-
       osc1.start();
       osc2.start();
     }
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume();
-    }
-  } catch {
-    // Ignore autoplay errors
-  }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch { /* ignore */ }
 }
 
 function updateEngineAudio() {
@@ -972,17 +1103,13 @@ function updateEngineAudio() {
     return;
   }
   const spd = state.speed;
-  const gear = spd === 0 ? 1 : Math.min(6, Math.max(1, Math.ceil(spd / 42)));
-  const gearMin = (gear - 1) * 42;
-  const rpmNorm = Math.min(1, (spd - gearMin) / 48);
-
-  const baseFreq = 46 + rpmNorm * 88 + (keys.boost || state.boost ? 22 : 0);
+  const gear = spd === 0 ? 1 : Math.min(6, Math.max(1, Math.ceil(spd / 38)));
+  const rpmNorm = Math.min(1, Math.max(0, (spd - (gear - 1) * 38) / 44));
+  const baseFreq = 46 + rpmNorm * 82 + (keys.boost ? 20 : 0);
   osc1.frequency.setTargetAtTime(baseFreq, audioCtx.currentTime, 0.05);
   osc2.frequency.setTargetAtTime(baseFreq * 1.505, audioCtx.currentTime, 0.05);
-  engineFilter.frequency.setTargetAtTime(160 + rpmNorm * 420, audioCtx.currentTime, 0.06);
-
-  const vol = spd > 1 ? 0.032 + rpmNorm * 0.025 : 0.012;
-  engineGain.gain.setTargetAtTime(vol, audioCtx.currentTime, 0.08);
+  engineFilter.frequency.setTargetAtTime(160 + rpmNorm * 400, audioCtx.currentTime, 0.06);
+  engineGain.gain.setTargetAtTime(spd > 1 ? 0.028 + rpmNorm * 0.022 : 0.01, audioCtx.currentTime, 0.08);
 }
 
 function stopEngineAudio() {
@@ -992,68 +1119,35 @@ function stopEngineAudio() {
 }
 
 // =========================================================
-// 7. INPUT CONTROLS (KEYBOARD, MOUSE LOOK, TOUCH, BUTTONS)
+// 7. INPUT CONTROLS & MODALS
 // =========================================================
 window.addEventListener('keydown', (e) => {
   if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
-
   if (state.mode !== 'riding') {
-    if (e.key === 'Enter') startRide();
+    if (e.key === 'Enter' && !el.btnStart.disabled) startRide();
     return;
   }
 
   switch (e.key.toLowerCase()) {
-    case 'w':
-    case 'arrowup':
-      keys.up = true;
-      break;
-    case 's':
-    case 'arrowdown':
-      keys.down = true;
-      break;
-    case 'a':
-    case 'arrowleft':
-      keys.left = true;
-      break;
-    case 'd':
-    case 'arrowright':
-      keys.right = true;
-      break;
-    case ' ':
+    case 'w': case 'arrowup': keys.up = true; break;
+    case 's': case 'arrowdown': keys.down = true; break;
+    case 'a': case 'arrowleft': keys.left = true; break;
+    case 'd': case 'arrowright': keys.right = true; break;
+    case ' ': e.preventDefault(); keys.boost = true; break;
+    case 'c': toggleCruise(); break;
+    case 'r': toggleReverse(); break;
+    case 'q': case '[': setTargetSpeed(state.targetSpeed - 10); break;
+    case 'e': case ']': setTargetSpeed(state.targetSpeed + 10); break;
+    case 'k': toggleCockpit(); break;
+    case 'tab':
       e.preventDefault();
-      keys.boost = true;
-      el.btnBoost.classList.add('active');
+      if (state.branches.length) switchToBranch(state.branches[0]);
+      else showInfoToast('Belum ada persimpangan di titik ini');
       break;
-    case 'c':
-      toggleCruise();
-      break;
-    case 'q':
-    case '[':
-      adjustMaxSpeed(-10);
-      break;
-    case 'e':
-    case ']':
-      adjustMaxSpeed(10);
-      break;
-    case 'k':
-      toggleCameraMode();
-      break;
-    case 't':
-      toggleSatellite();
-      break;
-    case 'n':
-      cycleSkyTheme();
-      break;
-    case 'v':
-      openStreetViewModal();
-      break;
-    case 'm':
-      openBigMapModal();
-      break;
+    case 'm': openBigMapModal(); break;
     case 'escape':
       if (!el.bigmapModal.classList.contains('hidden')) closeBigMapModal();
       else if (!el.streetsModal.classList.contains('hidden')) el.streetsModal.classList.add('hidden');
-      else if (!el.svModal.classList.contains('hidden')) el.svModal.classList.add('hidden');
       else returnToPicker();
       break;
   }
@@ -1061,65 +1155,44 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', (e) => {
   switch (e.key.toLowerCase()) {
-    case 'w':
-    case 'arrowup':
-      keys.up = false;
-      break;
-    case 's':
-    case 'arrowdown':
-      keys.down = false;
-      break;
-    case 'a':
-    case 'arrowleft':
-      keys.left = false;
-      break;
-    case 'd':
-    case 'arrowright':
-      keys.right = false;
-      break;
-    case ' ':
-      keys.boost = false;
-      if (!state.boost) el.btnBoost.classList.remove('active');
-      break;
+    case 'w': case 'arrowup': keys.up = false; break;
+    case 's': case 'arrowdown': keys.down = false; break;
+    case 'a': case 'arrowleft': keys.left = false; break;
+    case 'd': case 'arrowright': keys.right = false; break;
+    case ' ': keys.boost = false; break;
   }
 });
 
-// Mouse Look-Around while Riding (drag left/right to peek at intersections)
-let isLookingAround = false;
-let lookStartX = 0;
-const mapEl = document.getElementById('map');
+// Mouse/Touch Drag Look-Around on Real Street View Canvas
+let isDraggingLook = false;
+let dragStartX = 0;
+let dragStartPan = 0;
 
-mapEl.addEventListener('mousedown', (e) => {
+el.svStage.addEventListener('pointerdown', (e) => {
   if (state.mode !== 'riding') return;
-  isLookingAround = true;
-  lookStartX = e.clientX;
+  isDraggingLook = true;
+  dragStartX = e.clientX;
+  dragStartPan = state.panX;
 });
-window.addEventListener('mousemove', (e) => {
-  if (!isLookingAround || state.mode !== 'riding') return;
-  const dx = e.clientX - lookStartX;
-  state.lookOffset = Math.max(-70, Math.min(70, dx * 0.25));
+window.addEventListener('pointermove', (e) => {
+  if (!isDraggingLook) return;
+  const dx = (e.clientX - dragStartX) / Math.max(300, window.innerWidth * 0.45);
+  state.panX = Math.max(-1, Math.min(1, dragStartPan - dx));
 });
-window.addEventListener('mouseup', () => {
-  isLookingAround = false;
-});
+window.addEventListener('pointerup', () => { isDraggingLook = false; });
 
 // Speed Sliders
-function setMaxSpeed(val) {
-  state.maxSpeed = Math.max(20, Math.min(300, Math.round(val / 10) * 10));
-  el.pickerSpeedSlider.value = state.maxSpeed;
-  el.hudSpeedSlider.value = state.maxSpeed;
-  el.pickerSpeedVal.textContent = `${state.maxSpeed} km/h`;
-  el.hudMaxSpeedVal.textContent = `${state.maxSpeed} km/h`;
+function setTargetSpeed(val) {
+  state.targetSpeed = Math.max(10, Math.min(240, Math.round(val / 10) * 10));
+  el.pickerSpeedSlider.value = state.targetSpeed;
+  el.hudSpeedSlider.value = state.targetSpeed;
+  el.pickerSpeedVal.textContent = `${state.targetSpeed} km/h`;
+  el.hudMaxSpeedVal.textContent = `${state.targetSpeed} km/h`;
 }
+el.pickerSpeedSlider.addEventListener('input', (e) => setTargetSpeed(Number(e.target.value)));
+el.hudSpeedSlider.addEventListener('input', (e) => setTargetSpeed(Number(e.target.value)));
 
-function adjustMaxSpeed(delta) {
-  setMaxSpeed(state.maxSpeed + delta);
-}
-
-el.pickerSpeedSlider.addEventListener('input', (e) => setMaxSpeed(Number(e.target.value)));
-el.hudSpeedSlider.addEventListener('input', (e) => setMaxSpeed(Number(e.target.value)));
-
-// Action Buttons
+// Buttons
 el.btnStart.addEventListener('click', startRide);
 el.btnChangeStart.addEventListener('click', returnToPicker);
 
@@ -1129,38 +1202,29 @@ function toggleCruise() {
 }
 el.btnCruise.addEventListener('click', toggleCruise);
 
-el.btnBoost.addEventListener('click', () => {
-  state.boost = !state.boost;
-  el.btnBoost.classList.toggle('active', state.boost);
+function toggleReverse() {
+  state.reverseDir = !state.reverseDir;
+  el.btnReverse.classList.toggle('active', state.reverseDir);
+  state.bearing = computeRoadBearing(state.photoIdx);
+  preloadAhead();
+  showInfoToast(state.reverseDir ? 'Arah: Putar Balik' : 'Arah: Maju');
+}
+el.btnReverse.addEventListener('click', toggleReverse);
+
+function toggleCockpit() {
+  state.showCockpit = !state.showCockpit;
+  el.cockpit.classList.toggle('hidden', !state.showCockpit);
+  el.btnCockpit.classList.toggle('active', state.showCockpit);
+}
+el.btnCockpit.addEventListener('click', toggleCockpit);
+
+el.btnNextBranch.addEventListener('click', () => {
+  if (state.branches.length) switchToBranch(state.branches[0]);
+  else {
+    checkNearbyBranches();
+    showInfoToast('Mencari jalan persimpangan terdekat...');
+  }
 });
-
-function toggleCameraMode() {
-  state.cameraMode = state.cameraMode === 'pov' ? 'chase' : 'pov';
-  el.cockpit.classList.toggle('hidden', state.cameraMode !== 'pov');
-  el.btnCamera.classList.toggle('active', state.cameraMode === 'chase');
-  showPoiToast(state.cameraMode === 'pov' ? 'Kamera: POV Motor' : 'Kamera: Chase View');
-}
-el.btnCamera.addEventListener('click', toggleCameraMode);
-
-function toggleSatellite() {
-  state.satellite = !state.satellite;
-  if (map.getLayer('satellite-layer')) {
-    map.setLayoutProperty('satellite-layer', 'visibility', state.satellite ? 'visible' : 'none');
-  }
-  if (map.getLayer('motomaps-3d-buildings')) {
-    map.setPaintProperty('motomaps-3d-buildings', 'fill-extrusion-opacity', state.satellite ? 0.55 : 0.92);
-  }
-  el.btnLayer.classList.toggle('active', state.satellite);
-  showPoiToast(state.satellite ? 'Mode: 3D Satelit' : 'Mode: 3D Vector Street');
-}
-el.btnLayer.addEventListener('click', toggleSatellite);
-
-function cycleSkyTheme() {
-  state.skyIndex = (state.skyIndex + 1) % SKY_THEMES.length;
-  applySkyTheme();
-  showPoiToast(`Suasana: ${SKY_THEMES[state.skyIndex].label}`);
-}
-el.btnTime.addEventListener('click', cycleSkyTheme);
 
 el.btnAudio.addEventListener('click', () => {
   state.audioEnabled = !state.audioEnabled;
@@ -1172,16 +1236,8 @@ el.btnAudio.addEventListener('click', () => {
 
 // Touch Controls
 function bindTouchHold(button, keyName) {
-  const on = (e) => {
-    e.preventDefault();
-    keys[keyName] = true;
-    button.classList.add('pressed');
-  };
-  const off = (e) => {
-    e.preventDefault();
-    keys[keyName] = false;
-    button.classList.remove('pressed');
-  };
+  const on = (e) => { e.preventDefault(); keys[keyName] = true; button.classList.add('pressed'); };
+  const off = (e) => { e.preventDefault(); keys[keyName] = false; button.classList.remove('pressed'); };
   button.addEventListener('touchstart', on, { passive: false });
   button.addEventListener('touchend', off, { passive: false });
   button.addEventListener('touchcancel', off, { passive: false });
@@ -1194,14 +1250,11 @@ bindTouchHold(el.touchRight, 'right');
 bindTouchHold(el.touchGas, 'up');
 bindTouchHold(el.touchBrake, 'down');
 
-// =========================================================
-// 8. MAP LEARNING MODALS (BIG MAP, STREETS LOG, STREET VIEW)
-// =========================================================
-el.btnMinimapExpand.addEventListener('click', openBigMapModal);
+// Expanded Big Map Modal (Click any road to jump directly to its Real Street View!)
+el.btnMinimapExpand.addEventListener('click', (e) => { e.stopPropagation(); openBigMapModal(); });
+el.minimapShell.addEventListener('click', openBigMapModal);
 el.btnCloseBigmap.addEventListener('click', closeBigMapModal);
-el.bigmapModal.addEventListener('click', (e) => {
-  if (e.target === el.bigmapModal) closeBigMapModal();
-});
+el.bigmapModal.addEventListener('click', (e) => { if (e.target === el.bigmapModal) closeBigMapModal(); });
 
 function openBigMapModal() {
   el.bigmapModal.classList.remove('hidden');
@@ -1210,7 +1263,11 @@ function openBigMapModal() {
       container: 'bigmap-container',
       style: 'https://tiles.openfreemap.org/styles/liberty',
       center: [state.lng, state.lat],
-      zoom: 14.5
+      zoom: 14.8
+    });
+    bigmap.on('styleimagemissing', (e) => {
+      if (!e.id || bigmap.hasImage(e.id)) return;
+      bigmap.addImage(e.id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) });
     });
     bigmap.on('load', () => {
       bigmap.addSource('big-trail', { type: 'geojson', data: makeTrailGeoJSON() });
@@ -1223,18 +1280,18 @@ function openBigMapModal() {
       });
     });
 
-    // Left click = Set Destination Target
-    bigmap.on('click', (e) => {
-      setTarget(e.lngLat.lat, e.lngLat.lng);
+    bigmap.on('click', async (e) => {
       closeBigMapModal();
-    });
-    // Right click = Instant Teleport
-    bigmap.on('contextmenu', (e) => {
-      state.lat = e.lngLat.lat;
-      state.lng = e.lngLat.lng;
-      state.trail.push([state.lng, state.lat]);
-      closeBigMapModal();
-      showPoiToast('Berpindah ke titik pilihan!');
+      el.svLoaderText.textContent = 'Mencari Street View di titik pilihan...';
+      el.svLoader.classList.remove('hidden');
+      const list = await findNearestPhotos(e.lngLat.lat, e.lngLat.lng, 8, true);
+      el.svLoader.classList.add('hidden');
+      if (list.length > 0) {
+        await activateSequence(list[0], true);
+        showInfoToast('Berpindah ke Street View pilihan!');
+      } else {
+        showInfoToast('Belum ada foto Street View di titik tersebut');
+      }
     });
 
     const pEl = document.createElement('div');
@@ -1246,9 +1303,7 @@ function openBigMapModal() {
     bigmap.resize();
     bigmap.setCenter([state.lng, state.lat]);
     bigmapPlayerMarker.setLngLat([state.lng, state.lat]);
-    if (bigmap.getSource('big-trail')) {
-      bigmap.getSource('big-trail').setData(makeTrailGeoJSON());
-    }
+    updateTrailOnMaps();
   }
 }
 
@@ -1256,50 +1311,11 @@ function closeBigMapModal() {
   el.bigmapModal.classList.add('hidden');
 }
 
-function setTarget(lat, lng) {
-  state.target = { lat, lng, name: 'Titik Tujuan' };
-  el.targetLabel.textContent = 'Menuju Tujuan';
-  el.targetChip.classList.remove('hidden');
-
-  if (targetMarkerMain) targetMarkerMain.remove();
-  const tEl = document.createElement('div');
-  tEl.className = 'target-pin';
-  targetMarkerMain = new maplibregl.Marker({ element: tEl }).setLngLat([lng, lat]).addTo(map);
-
-  if (bigmap) {
-    if (bigmapTargetMarker) bigmapTargetMarker.remove();
-    const tEl2 = document.createElement('div');
-    tEl2.className = 'target-pin';
-    bigmapTargetMarker = new maplibregl.Marker({ element: tEl2 }).setLngLat([lng, lat]).addTo(bigmap);
-  }
-
-  reverseGeocode(lat, lng).then((info) => {
-    if (info && state.target) {
-      state.target.name = info.street || info.area || 'Titik Tujuan';
-      el.targetLabel.textContent = state.target.name;
-    }
-  });
-}
-
-function clearTarget() {
-  state.target = null;
-  el.targetChip.classList.add('hidden');
-  if (targetMarkerMain) {
-    targetMarkerMain.remove();
-    targetMarkerMain = null;
-  }
-  if (bigmapTargetMarker) {
-    bigmapTargetMarker.remove();
-    bigmapTargetMarker = null;
-  }
-}
-el.btnClearTarget.addEventListener('click', clearTarget);
-
-// Discovered Streets Modal
+// Discovered Streets Log Modal
 el.btnStreetsLog.addEventListener('click', () => {
   el.streetsList.innerHTML = '';
   if (state.discoveredStreets.size === 0) {
-    el.streetsList.innerHTML = '<div class="sv-loading">Belum ada jalan tercatat. Mulailah berkendara!</div>';
+    el.streetsList.innerHTML = '<div style="padding:16px;color:var(--text-secondary);font-size:13px;">Belum ada jalan tercatat. Mulailah berkendara!</div>';
   } else {
     [...state.discoveredStreets.entries()].reverse().forEach(([name, meta]) => {
       const row = document.createElement('div');
@@ -1311,49 +1327,10 @@ el.btnStreetsLog.addEventListener('click', () => {
   el.streetsModal.classList.remove('hidden');
 });
 el.btnCloseStreets.addEventListener('click', () => el.streetsModal.classList.add('hidden'));
-el.streetsModal.addEventListener('click', (e) => {
-  if (e.target === el.streetsModal) el.streetsModal.classList.add('hidden');
-});
-
-// Real Street View Photo Peek Modal (KartaView API + Google Street View direct link)
-el.btnStreetView.addEventListener('click', openStreetViewModal);
-el.btnCloseSv.addEventListener('click', () => el.svModal.classList.add('hidden'));
-el.svModal.addEventListener('click', (e) => {
-  if (e.target === el.svModal) el.svModal.classList.add('hidden');
-});
-
-async function openStreetViewModal() {
-  const lat = state.lat.toFixed(6);
-  const lng = state.lng.toFixed(6);
-  const heading = Math.round(state.bearing);
-
-  el.svCaption.textContent = `${state.currentStreet} · ${lat}, ${lng}`;
-  el.svGoogleLink.href = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}&heading=${heading}`;
-  el.svBody.innerHTML = '<div class="sv-loading">Mencari foto street-level terdekat...</div>';
-  el.svModal.classList.remove('hidden');
-
-  try {
-    const res = await fetch(
-      `https://api.openstreetcam.org/2.0/photo/?lat=${lat}&lng=${lng}&radius=250&itemsPerPage=1`
-    );
-    if (!res.ok) throw new Error('KartaView error');
-    const json = await res.json();
-    const photo = json && json.result && json.result.data && json.result.data[0];
-    if (photo && (photo.fileurlLTh || photo.fileurlProc || photo.fileurlTh)) {
-      const imgUrl = photo.fileurlLTh || photo.fileurlProc || photo.fileurlTh;
-      el.svBody.innerHTML = `<img src="${imgUrl}" alt="Foto Street View terdekat" />`;
-    } else {
-      el.svBody.innerHTML =
-        '<div class="sv-loading">Belum ada foto KartaView di radius 250 m titik ini.<br/>Klik tombol <b>Buka di Google Street View ↗</b> di bawah untuk melihat panorama 360° aslinya.</div>';
-    }
-  } catch {
-    el.svBody.innerHTML =
-      '<div class="sv-loading">Foto KartaView sedang tidak tersedia di titik ini.<br/>Klik <b>Buka di Google Street View ↗</b> untuk melihat panorama Google Street View persis di posisi motormu.</div>';
-  }
-}
+el.streetsModal.addEventListener('click', (e) => { if (e.target === el.streetsModal) el.streetsModal.classList.add('hidden'); });
 
 // =========================================================
-// 9. GEOMETRY & HELPER UTILITIES
+// 8. GEOMETRY & HELPERS
 // =========================================================
 function bearingToCardinal(deg) {
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -1389,5 +1366,5 @@ function escapeHtml(str) {
   }[c]));
 }
 
-// Initialize UI
+// Initialize Presets
 renderPresets();
