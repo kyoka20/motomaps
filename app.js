@@ -628,8 +628,9 @@ async function startRide() {
   el.hudStreetCount.textContent = '0';
   el.hudDist.textContent = '0.00 km';
 
-  // Switch views cleanly
+  // Switch views cleanly (hide picker map too so iOS Safari never shows it behind)
   el.pickerUI.classList.add('hidden');
+  el.pickerMap.classList.add('hidden');
   el.svStage.classList.remove('hidden');
   el.rideHud.classList.remove('hidden');
   el.cockpit.classList.toggle('hidden', !state.showCockpit);
@@ -690,6 +691,7 @@ function returnToPicker() {
   el.svStage.classList.add('hidden');
   el.rideHud.classList.add('hidden');
   el.cockpit.classList.add('hidden');
+  el.pickerMap.classList.remove('hidden');
   el.pickerUI.classList.remove('hidden');
 
   pickerMap.resize();
